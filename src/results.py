@@ -19,15 +19,25 @@ def save_run(results_dir: str, config: dict, report_text: str) -> str:
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     path = os.path.join(results_dir, f"run_{timestamp}.txt")
 
+    # Extrai as configurações de seleção de variáveis
+    fs_config = config.get("feature_selection", {})
+    fs_enabled = fs_config.get("enabled", False)
+    fs_line = (
+        f"Feature selection: enabled={fs_enabled} (min_votes={fs_config.get('min_votes', 2)})\n"
+        if fs_enabled
+        else "Feature selection: enabled=False\n"
+    )
+
     header = (
         f"Run: {timestamp}\n"
         f"Model: {config['model']['type']}  params={config['model']['params']}\n"
+        f"{fs_line}"
         f"Test size: {config['test_set']['size']}  "
         f"random_state: {config['test_set']['random_state']}\n"
         + "=" * 60 + "\n\n"
     )
 
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(header + report_text)
 
     return path

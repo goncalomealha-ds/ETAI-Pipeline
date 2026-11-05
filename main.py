@@ -24,7 +24,10 @@ from src.evaluate import (
     cross_validate_pipeline, cv_report, oof_classification_report, fairness_report, build_scorers,
 )
 from src.results import save_run, save_scores
-from src.tuning import tune_pipeline,nested_cross_validate, tuning_report
+from src.tuning import tune_pipeline, nested_cross_validate, tuning_report
+
+import shutil
+import tempfile
 
 
 
@@ -63,83 +66,116 @@ def main():
           f"{cv_config['n_splits']}-fold CV")
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_test)} test rows locked away (not used)")
 
-    pipeline = build_pipeline(config["preprocessing"], config["model"])
-    floor_pipeline = build_pipeline(config["preprocessing"], {"type": "dummy"})
-    floor_scores, _ = cross_validate_pipeline(floor_pipeline, X_dev, y_dev, cv,
-                                              {selection_metric: scorers[selection_metric]}, selection_metric, n_jobs)
-    fold_scores, oof_proba = cross_validate_pipeline(pipeline, X_dev, y_dev, cv, scorers, selection_metric, n_jobs)
-    floor, untuned = floor_scores["validation"].mean(), fold_scores["validation"].mean()
+    # 1. Configuração de feature selection e criação da diretoria de cache
+    selection_config = config.get("feature_selection", {})
+    cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")
 
-    print("\nDefault hyperparameters (config.yaml)")
-    print(f"  {selection_metric}: {untuned:.3f} ± {fold_scores['validation'].std(ddof=1):.3f}   "
-          f"train-validation gap: {fold_scores['gap'].mean():+.3f}   no-model floor: {floor:.3f}")
-    report = (f"Hyperparameters from config.yaml: {config['model'].get('params')}\n\n"
-              + cv_report(fold_scores, metrics, selection_metric, "Cross-validation")
-              + f"\n\nNo-model floor (dummy, same folds): {selection_metric} = {floor:.3f}")
-    final_scores = fold_scores
+    try:
+        # 2. Passar selection_config e memory=cache_dir aos pipelines
+        pipeline = build_pipeline(config["preprocessing"], config["model"], selection_config, memory=cache_dir)
+        floor_pipeline = build_pipeline(config["preprocessing"], {"type": "dummy"}, selection_config, memory=cache_dir)
 
-    tuning_config = config.get("tuning", {})
-    tuning_enabled = tuning_config.get("enabled", False)
-    study = None
-    if tuning_enabled:
-        search_spaces = tuning_config.get("search_spaces") or {}
-        if model_type not in search_spaces:
-            raise ValueError(f"tuning is enabled but config.yaml has no tuning.search_spaces for "
-                             f"'{model_type}'. Add one, or set tuning.enabled: false.")
-        search_space = search_spaces[model_type]
-        n_trials = tuning_config["n_trials"]
-        tuning_seed = tuning_config["random_state"]
-        optuna.logging.set_verbosity(optuna.logging.WARNING)
-        inner_cv = StratifiedKFold(n_splits=tuning_config["n_splits"], shuffle=True, random_state=tuning_seed)
-
-        # Honest estimate on the same outer folds; its out-of-fold probabilities feed the reports.
-        print(f"\nTuning ({n_trials} trials, nested CV) ... this takes a while", flush=True)
-        final_scores, oof_proba = nested_cross_validate(
-            pipeline, X_dev, y_dev, cv, inner_cv, scorers, selection_metric,
-            search_space, n_trials, tuning_seed, n_jobs=n_jobs,
+        floor_scores, _ = cross_validate_pipeline(
+            floor_pipeline, X_dev, y_dev, cv,
+            {selection_metric: scorers[selection_metric]}, selection_metric, n_jobs
         )
-        print(f"  {selection_metric}: {final_scores['validation'].mean():.3f} ± "
-              f"{final_scores['validation'].std(ddof=1):.3f}   (honest estimate of the tuned model)")
-        report += "\n\n" + cv_report(final_scores, metrics, selection_metric,
-                                     "Nested cross-validation (the tuning procedure, estimated honestly)")
+        fold_scores, oof_proba = cross_validate_pipeline(
+            pipeline, X_dev, y_dev, cv, scorers, selection_metric, n_jobs
+        )
+        floor, untuned = floor_scores["validation"].mean(), fold_scores["validation"].mean()
 
-        # The hyperparameters that are kept: the same procedure, once, on all development rows.
-        pipeline, study = tune_pipeline(pipeline, X_dev, y_dev, inner_cv, scorers[selection_metric],
-                                        search_space, n_trials, tuning_seed, n_jobs=n_jobs)
-        print("  Chosen hyperparameters:")
-        for name, value in study.best_params.items():
-            print(f"    {name.replace('model__', ''):<20s} {value:.4g}" if isinstance(value, float)
-                  else f"    {name.replace('model__', ''):<20s} {value}")
-        report += "\n\n" + tuning_report(study, final_scores, selection_metric)
+        print("\nDefault hyperparameters (config.yaml)")
+        print(f"  {selection_metric}: {untuned:.3f} ± {fold_scores['validation'].std(ddof=1):.3f}   "
+              f"train-validation gap: {fold_scores['gap'].mean():+.3f}   no-model floor: {floor:.3f}")
+        report = (f"Hyperparameters from config.yaml: {config['model'].get('params')}\n\n"
+                  + cv_report(fold_scores, metrics, selection_metric, "Cross-validation")
+                  + f"\n\nNo-model floor (dummy, same folds): {selection_metric} = {floor:.3f}")
+        final_scores = fold_scores
 
-    print(f"\nAll metrics ({'tuned model' if tuning_enabled else 'default hyperparameters'}, mean ± std)")
-    for name in metrics:
-        print(f"  {name:<18s} {final_scores[name].mean():.3f} ± {final_scores[name].std(ddof=1):.3f}")
-    report += "\n\n" + oof_classification_report(y_dev, oof_proba)
-    report += "\n" + fairness_report(y_dev, oof_proba, extras_dev, sensitive_attr=config["data"]["sensitive_attr"])
+        tuning_config = config.get("tuning", {})
+        tuning_enabled = tuning_config.get("enabled", False)
+        study = None
+        if tuning_enabled:
+            search_spaces = tuning_config.get("search_spaces") or {}
+            if model_type not in search_spaces:
+                raise ValueError(f"tuning is enabled but config.yaml has no tuning.search_spaces for "
+                                 f"'{model_type}'. Add one, or set tuning.enabled: false.")
+            search_space = search_spaces[model_type].copy()
 
-    pipeline.fit(X_dev, y_dev)
-    refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."
-    report += "\n" + refit + "\n"
+            # 3. Se a seleção estiver ativa, juntar os parâmetros do seletor ao tuning conjunto
+            if selection_config.get("enabled", False):
+                search_space.update(selection_config.get("search_space", {}))
 
-    row = {"run": run, "data": config["data"]["path"], "model": model_type, "tuned": tuning_enabled,
-           "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
-           "params": str(config["model"].get("params")), "tuned_params": str(study.best_params) if tuning_enabled else "",
-           "metric": selection_metric, "mean": final_scores["validation"].mean(),
-           "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor,
-           **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}}
-    runs = save_scores(config.get("output", {}).get("scoreboard", "results/runs.csv"), row)
-    same = runs[(runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
-    board = (same.sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "encoder", "scaler", "mean", "std", "untuned", "floor"]]
-             .rename(columns={"mean": selection_metric})
-             .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
-    print(f"\nScoreboard (runs on the same data and metric; best first)\n{board}")
-    report += f"\nScoreboard:\n{board}\n"
+            n_trials = tuning_config["n_trials"]
+            tuning_seed = tuning_config["random_state"]
+            optuna.logging.set_verbosity(optuna.logging.WARNING)
+            inner_cv = StratifiedKFold(n_splits=tuning_config["n_splits"], shuffle=True, random_state=tuning_seed)
 
-    #path = save_run(config.get("output", {}).get("results_dir", "results"), run, config, report)
-    path = save_run(config.get("output", {}).get("results_dir", "results"), config, report)
-    print(f"\n{refit}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}")
+            # Honest estimate on the same outer folds; its out-of-fold probabilities feed the reports.
+            print(f"\nTuning ({n_trials} trials, nested CV) ... this takes a while", flush=True)
+            final_scores, oof_proba = nested_cross_validate(
+                pipeline, X_dev, y_dev, cv, inner_cv, scorers, selection_metric,
+                search_space, n_trials, tuning_seed, n_jobs=n_jobs,
+            )
+            print(f"  {selection_metric}: {final_scores['validation'].mean():.3f} ± "
+                  f"{final_scores['validation'].std(ddof=1):.3f}   (honest estimate of the tuned model)")
+            report += "\n\n" + cv_report(final_scores, metrics, selection_metric,
+                                         "Nested cross-validation (the tuning procedure, estimated honestly)")
+
+            # The hyperparameters that are kept: the same procedure, once, on all development rows.
+            pipeline, study = tune_pipeline(pipeline, X_dev, y_dev, inner_cv, scorers[selection_metric],
+                                            search_space, n_trials, tuning_seed, n_jobs=n_jobs)
+            print("  Chosen hyperparameters:")
+            for name, value in study.best_params.items():
+                clean_name = name.replace('model__', '').replace('select__', 'select: ')
+                print(f"    {clean_name:<20s} {value:.4g}" if isinstance(value, float)
+                      else f"    {clean_name:<20s} {value}")
+            report += "\n\n" + tuning_report(study, final_scores, selection_metric)
+
+        print(f"\nAll metrics ({'tuned model' if tuning_enabled else 'default hyperparameters'}, mean ± std)")
+        for name in metrics:
+            print(f"  {name:<18s} {final_scores[name].mean():.3f} ± {final_scores[name].std(ddof=1):.3f}")
+        report += "\n\n" + oof_classification_report(y_dev, oof_proba)
+        report += "\n" + fairness_report(y_dev, oof_proba, extras_dev, sensitive_attr=config["data"]["sensitive_attr"])
+
+        # Treino do modelo final sobre todos os dados de desenvolvimento
+        pipeline.fit(X_dev, y_dev)
+        refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."
+        report += "\n" + refit + "\n"
+
+        # 4. Inspecionar e apresentar as variáveis mantidas pela seleção
+        if "select" in pipeline.named_steps:
+            feature_names = pipeline.named_steps["prep"].get_feature_names_out()
+            kept_mask = pipeline.named_steps["select"].get_support()
+            kept_features = list(feature_names[kept_mask])
+            print(f"\nFeatures kept ({len(kept_features)} of {len(feature_names)}): {kept_features}")
+            report += f"\nFeatures kept ({len(kept_features)} of {len(feature_names)}):\n{kept_features}\n"
+
+        # 5. Adicionar a coluna feature_selection ao registo e scoreboard
+        row = {
+            "run": run, "data": config["data"]["path"], "model": model_type, "tuned": tuning_enabled,
+            "feature_selection": selection_config.get("enabled", False),
+            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
+            "params": str(config["model"].get("params")), "tuned_params": str(study.best_params) if tuning_enabled else "",
+            "metric": selection_metric, "mean": final_scores["validation"].mean(),
+            "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor,
+            **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}
+        }
+        runs = save_scores(config.get("output", {}).get("scoreboard", "results/runs.csv"), row)
+        same = runs[(runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
+        board = (same.sort_values("mean", ascending=False)
+                  [["run", "model", "tuned", "feature_selection", "encoder", "scaler", "mean", "std", "untuned", "floor"]]
+                  .rename(columns={"mean": selection_metric})
+                  .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+        print(f"\nScoreboard (runs on the same data and metric; best first)\n{board}")
+        report += f"\nScoreboard:\n{board}\n"
+
+        path = save_run(config.get("output", {}).get("results_dir", "results"), config, report)
+        print(f"\n{refit}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}")
+
+    finally:
+        # Garante a eliminação da diretoria temporária da cache, mesmo em caso de erro
+        shutil.rmtree(cache_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

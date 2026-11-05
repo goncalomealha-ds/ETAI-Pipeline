@@ -1,4 +1,5 @@
 """Model construction."""
+import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.dummy import DummyClassifier
@@ -8,6 +9,9 @@ from src.preprocessing import build_preprocessor
 from sklearn.ensemble import AdaBoostClassifier, BaggingClassifier, GradientBoostingClassifier, HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.random_projection import SparseRandomProjection
 from sklearn.naive_bayes import GaussianNB
+from xgboost import XGBClassifier
+from sklearn.base import BaseEstimator
+from sklearn.feature_selection import RFE, SelectFromModel, SelectKBest, SelectorMixin, f_classif, mutual_info_classif
 
 
 
@@ -25,17 +29,22 @@ def build_model(model_config: dict):
 
 
 # ---- src/model.py -- identical to the pipeline ----
-def build_pipeline(preprocessing_config: dict, model_config: dict) -> Pipeline:
+def build_pipeline(preprocessing_config: dict, model_config: dict, selection_config: dict = None,
+                   memory=None) -> Pipeline:
     """
-    The estimator that is cross-validated, tuned and refit: preprocessing and model as one
-    Pipeline, so every learned step is re-fit on the training part of each fold. Step names
-    address hyperparameters from outside (`model__max_depth`, `prep__numeric__impute__strategy`).
-    Any new learned step (e.g. feature selection) belongs here, between "prep" and "model".
+    The estimator that is cross-validated, tuned and refit: preprocessing, feature selection
+    (if `selection_config["enabled"]`) and model as one Pipeline, so every learned step is
+    re-fit on the training part of each fold. Step names address hyperparameters from outside
+    (`model__max_depth`, `select__min_votes`). `memory` (a folder) caches the fitted
+    preprocessing and selection steps: a fit on the same rows with the same settings is
+    reused instead of repeated, so tuning the model doesn't refit them in every trial.
     """
-    return Pipeline([
-        ("prep", build_preprocessor(preprocessing_config)),
-        ("model", build_model(model_config)),
-    ])
+    steps = [("prep", build_preprocessor(preprocessing_config))]
+    if selection_config and selection_config.get("enabled", False):
+        steps.append(("select", VoteSelector(min_votes=selection_config.get("min_votes", 2),
+                                             random_state=selection_config.get("random_state"))))
+    steps.append(("model", build_model(model_config)))
+    return Pipeline(steps, memory=memory)
 
 
 def oblique_random_forest(n_estimators: int = 100, n_components: int = 10, density="auto",
@@ -63,6 +72,30 @@ def adaboost(max_depth: int = 1, **params):
     return AdaBoostClassifier(estimator=DecisionTreeClassifier(max_depth=max_depth), **params)
 
 
+class VoteSelector(SelectorMixin, BaseEstimator):
+    """
+    Keeps the features chosen by at least `min_votes` of three models, fitted on the training
+    rows only: a random forest and gradient boosting vote for features with above-average
+    importance, an L1-penalised logistic regression for features it doesn't shrink to zero.
+    """
+
+    def __init__(self, min_votes: int = 2, random_state=None):
+        self.min_votes = min_votes
+        self.random_state = random_state
+
+    def fit(self, X, y):
+        forest = RandomForestClassifier(n_estimators=200, min_samples_leaf=20, random_state=self.random_state, n_jobs=-1).fit(X, y)
+        booster = GradientBoostingClassifier(random_state=self.random_state).fit(X, y)
+        lasso = LogisticRegression(l1_ratio=1.0, C=0.01, solver="liblinear").fit(X, y)
+        self.votes_ = ((forest.feature_importances_ > forest.feature_importances_.mean()).astype(int)
+                       + (booster.feature_importances_ > booster.feature_importances_.mean())
+                       + (np.abs(lasso.coef_[0]) > 1e-8))
+        self.support_ = self.votes_ >= self.min_votes
+        return self
+
+    def _get_support_mask(self):
+        return self.support_
+
 
 _MODELS = {
     "dummy": DummyClassifier,
@@ -74,4 +107,5 @@ _MODELS = {
     "gradient_boosting": GradientBoostingClassifier,
     "hist_gradient_boosting": HistGradientBoostingClassifier,
     "naive_bayes": GaussianNB,
+    'xgboost': XGBClassifier,
 }
