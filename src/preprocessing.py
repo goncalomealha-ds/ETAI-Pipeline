@@ -59,6 +59,14 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict) -> pd.DataFrame:
         if col in out.columns:
             out[col] = pd.to_numeric(out[col].replace(list(placeholder_tokens), np.nan), errors="coerce")
 
+    # Explicitly convert specific column placeholders to NaN based on config mapping
+    placeholder_to_nan = diagnostics_config.get("placeholder_to_nan", {})
+    for col, placeholder in placeholder_to_nan.items():
+        if col in out.columns:
+            out[col] = out[col].replace(placeholder, np.nan)
+            # Also clean general tokens if they match string conversion
+            out[col] = out[col].apply(lambda x: np.nan if str(x).strip() in placeholder_tokens else x)
+
     flag_invalid_values(out, diagnostics_config.get("validity_rules", {}))
 
     out = _canonicalize_categories(out, diagnostics_config.get("canonical_categories", {}), placeholder_tokens)
@@ -72,7 +80,6 @@ def clean_dataset(df: pd.DataFrame, diagnostics_config: dict) -> pd.DataFrame:
     out = out.drop(columns=columns_to_drop)
 
     return out
-
 
 def drop_duplicate_rows(df: pd.DataFrame, id_column: str = None) -> pd.DataFrame:
     """

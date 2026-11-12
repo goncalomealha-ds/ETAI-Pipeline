@@ -2,15 +2,18 @@
 Entry point for the baseline predictive pipeline.
 
 Run with:
-    python main.py
+    python main.py [config_file.yaml]
 
 This orchestrates the full pipeline:
     load config -> load data -> diagnose/clean (week 3) -> split features/target
     -> leak-safe train/test split -> preprocess + train (week 3's encoder/scaler pair)
-    -> evaluate (accuracy, fairness) -> save results
+    -> evaluate (accuracy, fairness) -> save results -> predict new data (Option A)
 """
 import yaml
+import sys
 import optuna
+import os
+import pandas as pd
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from datetime import datetime
@@ -30,14 +33,20 @@ import shutil
 import tempfile
 
 
-
 def load_config(path: str = "config.yaml") -> dict:
     with open(path, "r") as f:
         return yaml.safe_load(f)
 
 
 def main():
-    config = load_config()
+    # Read the configuration file passed via argument or use the default one
+    config_file = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
+    config = load_config(config_file)
+    
+    print(f"Running pipeline with config: {config_file}")
+    output_dir = config.get("output", {}).get("results_dir", "results")
+    print(f"Output directory: {output_dir}")
+
     run = datetime.now().strftime("%Y%m%d_%H%M%S")
     model_type = config["model"]["type"]
 
@@ -66,12 +75,12 @@ def main():
           f"{cv_config['n_splits']}-fold CV")
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_test)} test rows locked away (not used)")
 
-    # 1. Configuração de feature selection e criação da diretoria de cache
+    # 1. Feature selection configuration and cache directory creation
     selection_config = config.get("feature_selection", {})
     cache_dir = tempfile.mkdtemp(prefix="pipeline_cache_")
 
     try:
-        # 2. Passar selection_config e memory=cache_dir aos pipelines
+        # 2. Pass selection_config and memory=cache_dir to the pipelines
         pipeline = build_pipeline(config["preprocessing"], config["model"], selection_config, memory=cache_dir)
         floor_pipeline = build_pipeline(config["preprocessing"], {"type": "dummy"}, selection_config, memory=cache_dir)
 
@@ -84,10 +93,10 @@ def main():
         )
         floor, untuned = floor_scores["validation"].mean(), fold_scores["validation"].mean()
 
-        print("\nDefault hyperparameters (config.yaml)")
+        print(f"\nDefault hyperparameters ({config_file})")
         print(f"  {selection_metric}: {untuned:.3f} ± {fold_scores['validation'].std(ddof=1):.3f}   "
               f"train-validation gap: {fold_scores['gap'].mean():+.3f}   no-model floor: {floor:.3f}")
-        report = (f"Hyperparameters from config.yaml: {config['model'].get('params')}\n\n"
+        report = (f"Hyperparameters from {config_file}: {config['model'].get('params')}\n\n"
                   + cv_report(fold_scores, metrics, selection_metric, "Cross-validation")
                   + f"\n\nNo-model floor (dummy, same folds): {selection_metric} = {floor:.3f}")
         final_scores = fold_scores
@@ -98,11 +107,11 @@ def main():
         if tuning_enabled:
             search_spaces = tuning_config.get("search_spaces") or {}
             if model_type not in search_spaces:
-                raise ValueError(f"tuning is enabled but config.yaml has no tuning.search_spaces for "
+                raise ValueError(f"tuning is enabled but {config_file} has no tuning.search_spaces for "
                                  f"'{model_type}'. Add one, or set tuning.enabled: false.")
             search_space = search_spaces[model_type].copy()
 
-            # 3. Se a seleção estiver ativa, juntar os parâmetros do seletor ao tuning conjunto
+            # 3. If feature selection is active, combine selector parameters into the joint tuning space
             if selection_config.get("enabled", False):
                 search_space.update(selection_config.get("search_space", {}))
 
@@ -138,12 +147,12 @@ def main():
         report += "\n\n" + oof_classification_report(y_dev, oof_proba)
         report += "\n" + fairness_report(y_dev, oof_proba, extras_dev, sensitive_attr=config["data"]["sensitive_attr"])
 
-        # Treino do modelo final sobre todos os dados de desenvolvimento
+        # Train the final model on all development data rows
         pipeline.fit(X_dev, y_dev)
         refit = f"Final model: {model_type} refit on all {len(X_dev)} development rows."
         report += "\n" + refit + "\n"
 
-        # 4. Inspecionar e apresentar as variáveis mantidas pela seleção
+        # 4. Inspect and present the features kept by the selector
         if "select" in pipeline.named_steps:
             feature_names = pipeline.named_steps["prep"].get_feature_names_out()
             kept_mask = pipeline.named_steps["select"].get_support()
@@ -151,12 +160,12 @@ def main():
             print(f"\nFeatures kept ({len(kept_features)} of {len(feature_names)}): {kept_features}")
             report += f"\nFeatures kept ({len(kept_features)} of {len(feature_names)}):\n{kept_features}\n"
 
-        # 5. Adicionar a coluna feature_selection ao registo e scoreboard
+        # 5. Add feature_selection details to the run record and scoreboard
         row = {
             "run": run, "data": config["data"]["path"], "model": model_type, "tuned": tuning_enabled,
             "feature_selection": selection_config.get("enabled", False),
             "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
-            "params": str(config["model"].get("params")), "tuned_params": str(study.best_params) if tuning_enabled else "",
+            "params": str(config["model"].get('params')), "tuned_params": str(study.best_params) if tuning_enabled else "",
             "metric": selection_metric, "mean": final_scores["validation"].mean(),
             "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor,
             **{f"fold_{i}": score for i, score in enumerate(final_scores["validation"], start=1)}
@@ -164,17 +173,46 @@ def main():
         runs = save_scores(config.get("output", {}).get("scoreboard", "results/runs.csv"), row)
         same = runs[(runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
         board = (same.sort_values("mean", ascending=False)
-                  [["run", "model", "tuned", "feature_selection", "encoder", "scaler", "mean", "std", "untuned", "floor"]]
-                  .rename(columns={"mean": selection_metric})
-                  .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+                 [["run", "model", "tuned", "feature_selection", "encoder", "scaler", "mean", "std", "untuned", "floor"]]
+                 .rename(columns={"mean": selection_metric})
+                 .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
         print(f"\nScoreboard (runs on the same data and metric; best first)\n{board}")
         report += f"\nScoreboard:\n{board}\n"
 
-        path = save_run(config.get("output", {}).get("results_dir", "results"), config, report)
+        path = save_run(output_dir, config, report)
         print(f"\n{refit}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}")
 
+        # --- NEW: Prediction on new inference data (e.g., adult_new.csv) if specified in config ---
+        new_path = config["data"].get("new_path")
+        if new_path and os.path.exists(new_path):
+            print(f"\nProcessing new inference data from: {new_path}")
+            df_new_raw = load_data(new_path)
+            # IMPORTANT: Never call functions that drop rows (like drop_duplicate_rows) on the new dataset
+            df_new_clean = clean_dataset(df_new_raw, config["diagnostics"])
+            
+            id_col = config["diagnostics"].get("id_column", "id")
+            ids = df_new_clean[id_col] if id_col in df_new_clean.columns else pd.Series(range(len(df_new_clean)))
+            
+            # Extract features for inference (always target-agnostic)
+            X_new, _, _ = split_features_target(df_new_clean, config["data"], mnar_sources)
+            
+            # Generate probabilities and binary predictions (threshold = 0.5)
+            probabilities = pipeline.predict_proba(X_new)[:, 1]
+            predictions = (probabilities >= 0.5).astype(int)
+            
+            output_df = pd.DataFrame({
+                id_col: ids,
+                "probability": probabilities,
+                "prediction": predictions
+            })
+            
+            os.makedirs(output_dir, exist_ok=True)
+            pred_output_path = os.path.join(output_dir, "predictions_new.csv")
+            output_df.to_csv(pred_output_path, index=False)
+            print(f"Saved {len(output_df)} predictions to {pred_output_path}")
+
     finally:
-        # Garante a eliminação da diretoria temporária da cache, mesmo em caso de erro
+        # Ensure temporary cache directory cleanup, even if an error occurs
         shutil.rmtree(cache_dir, ignore_errors=True)
 
 

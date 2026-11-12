@@ -56,8 +56,44 @@ This project focuses on predicting two-year recidivism using ProPublica's COMPAS
 | **6** | Ensemble methods | Extended pipeline to advanced ensemble architectures (AdaBoost with decision stumps and Oblique Random Forest with multivariate linear projections), evaluating baseline vs. tuned variants using 5-fold stratified CV. | **AdaBoost (untuned / tuned):** CV accuracy = 0.676 ± 0.011 / 0.676 ± 0.012<br/>**Oblique RF (untuned / tuned):** CV accuracy = 0.649 ± 0.008 / 0.646 ± 0.010 |
 | **7** | Boosting algorithms, probabilistic baseline & model scoreboard | Integrated `GradientBoostingClassifier`, `HistGradientBoostingClassifier`, and `GaussianNB` into the nested cross-validation and Optuna tuning pipelines. Transitioned primary selection metric to `roc_auc`, expanded multi-metric evaluation, and implemented automated tracking via `scoreboard` and `runs.csv`. | **Gradient Boosting (untuned / tuned):** `roc_auc` = 0.727 / **0.726 ± 0.014**<br/>**Hist Gradient Boosting (untuned / tuned):** `roc_auc` = 0.716 / **0.727 ± 0.015**<br/>**Naive Bayes (untuned):** `roc_auc` = **0.684 ± 0.011** |
 | **8** | Feature selection & XGBoost | Integrated `XGBClassifier` and `VoteSelector` (Random Forest, Gradient Boosting, and L1 Logistic Regression) fitted strictly inside cross-validation folds. Added memory caching (`tempfile`) and jointly tuned `select__min_votes` with the model via nested CV. | **XGBoost (without selection):** `roc_auc` = **0.727 ± 0.015**<br/>**XGBoost (with selection):** `roc_auc` = **0.725 ± 0.012** (Features kept: 2 of 10) |
+| **9** | Adapting pipeline to Adult Income (Option A) | Refactored data ingestion, placeholder-to-NaN mapping (`?`), and evaluation scripts to support census data while maintaining target-agnostic inference for `adult_new.csv`. | **XGBoost (tuned):** `roc_auc` = **0.909 ± 0.015**<br/>**HistGradientBoosting (tuned):** `roc_auc` = **0.910 ± 0.017** |
 
 ---
+## Beyond COMPAS (Adult Income - Option A)
+
+### How to Run The New Config
+To execute the pipeline using the Adult Income dataset configuration, run the following command in your terminal:
+```bash
+python main.py config_adult.yaml
+```
+
+### What Broke, Why, and How Fixed It
+
+| **Issue / Error** | **Why It Happened** | **How It Was Fixed** |
+|---|---|---|
+| **`KeyError: 'score_text'`** | The evaluation script hardcoded COMPAS metrics not present in census data. | Added conditional column checks (`if "score_text" in df.columns:`) to make fairness audits dataset-agnostic. |
+| **Text Placeholders (`?`)** | Categorical encoders treated `?` as a valid category rather than missing data. | Implemented an explicit `placeholder_to_nan` mapping in `clean_dataset()` to convert text tokens into real `NaN`s. |
+| **Dataset Integration & Pathing** | Moving to the new data required distinct train/inference paths and specific cleaning rules not covered by the default config. | Created and structured a dedicated `config_adult.yaml` to govern feature selection, target definitions (`income_over_50k`), and data paths (`adult_new.csv`) cleanly. |
+
+---
+### Results Table & Features Kept
+
+Selection metric: **`roc_auc`** (5-Fold CV with Optuna tuning).
+
+| Model | Tuned (Nested CV) | Feature Selection | Encoder | Scaler | Untuned (`roc_auc`) | Tuned (`roc_auc`) | Accuracy | F1 (Class 1) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **HistGradientBoosting** | Yes | True (`min_votes=2`) | Target | Robust | 0.904 | **0.910 ± 0.017** | 0.860 ± 0.014 | 0.673 ± 0.039 |
+| **XGBoost** | Yes | True (`min_votes=2`) | Target | Robust | 0.903 | **0.909 ± 0.015** | 0.859 ± 0.007 | 0.671 ± 0.024 |
+
+
+* **Features Kept (8 of 38):** 
+  `['numeric__age', 'numeric__education_num', 'numeric__capital_gain', 'numeric__capital_loss', 'numeric__hours_per_week', 'categorical__marital_status', 'categorical__occupation', 'categorical__relationship']`. None of the `v` columns were retained.
+
+---
+
+### Analysis & Reflection
+
+Identifying and converting hidden text placeholders (`?`) disguised as valid categories in employment and demographic columns was the hardest validation hurdle. Reaching the performance targets was successfully achieved by combining robust Bayesian hyperparameter tuning (Optuna) with target encoding and feature selection (`VoteSelector`), effectively controlling overfitting and capturing non-linear census patterns. Both tuned XGBoost and HistGradientBoosting comfortably surpassed the performance thresholds (ROC-AUC $\ge$ 0.90, Accuracy $\ge$ 0.855, F1 $\ge$ 0.66).
 
 ## Preprocessing Decisions
 

@@ -1,0 +1,110 @@
+Run: 20261111_125829
+Model: hist_gradient_boosting  params={'random_state': 42}
+Feature selection: enabled=True (min_votes=2)
+Test size: 0.2  random_state: 42
+============================================================
+
+Hyperparameters from config_adult.yaml: {'random_state': 42}
+
+Cross-validation (5 stratified folds, selection metric: roc_auc)
+
+ fold  train  validation   gap  accuracy  balanced_accuracy  precision  recall    f1  fbeta_2  roc_auc  average_precision
+    1  0.961       0.905 0.056     0.844              0.771      0.687   0.633 0.659    0.643    0.905              0.790
+    2  0.958       0.911 0.047     0.860              0.768      0.773   0.591 0.670    0.620    0.911              0.787
+    3  0.955       0.929 0.026     0.869              0.792      0.771   0.643 0.701    0.665    0.929              0.827
+    4  0.955       0.890 0.065     0.846              0.760      0.714   0.596 0.649    0.616    0.890              0.762
+    5  0.959       0.895 0.064     0.849              0.789      0.689   0.674 0.681    0.677    0.895              0.788
+
+                   mean   std
+accuracy          0.854 0.011
+balanced_accuracy 0.776 0.014
+precision         0.727 0.043
+recall            0.628 0.035
+f1                0.672 0.020
+fbeta_2           0.644 0.027
+roc_auc           0.906 0.015
+average_precision 0.791 0.023
+
+roc_auc: train-validation gap mean = +0.052
+
+No-model floor (dummy, same folds): roc_auc = 0.500
+
+Nested cross-validation (the tuning procedure, estimated honestly) (5 stratified folds, selection metric: roc_auc)
+
+ fold  train  validation    gap  accuracy  balanced_accuracy  precision  recall    f1  fbeta_2  roc_auc  average_precision  inner_best  model__max_iter  model__learning_rate  model__max_leaf_nodes  model__min_samples_leaf  model__l2_regularization  select__min_votes
+    1  0.925       0.912  0.013     0.867              0.792      0.756   0.651 0.700    0.669    0.912              0.803       0.911              388                 0.412                      2                       14                     0.043                  1
+    2  0.921       0.911  0.011     0.856              0.751      0.787   0.548 0.646    0.583    0.911              0.786       0.911              251                 0.407                      2                       10                     0.005                  1
+    3  0.918       0.935 -0.017     0.876              0.799      0.794   0.652 0.716    0.676    0.935              0.845       0.902              388                 0.412                      2                       14                     0.043                  1
+    4  0.925       0.890  0.035     0.845              0.751      0.724   0.570 0.637    0.595    0.890              0.760       0.914              468                 0.300                      2                        6                     4.510                  1
+    5  0.922       0.909  0.014     0.860              0.795      0.726   0.670 0.697    0.680    0.909              0.805       0.909              453                 0.437                      2                       11                     6.147                  2
+
+                   mean   std
+accuracy          0.861 0.012
+balanced_accuracy 0.778 0.025
+precision         0.758 0.033
+recall            0.618 0.055
+f1                0.679 0.035
+fbeta_2           0.641 0.048
+roc_auc           0.911 0.016
+average_precision 0.800 0.031
+
+roc_auc: train-validation gap mean = +0.011
+
+Tuning on the whole development set (30 Optuna trials, metric: roc_auc)
+Best hyperparameters: {'model__max_iter': 259, 'model__learning_rate': 0.12832843698948457, 'model__max_leaf_nodes': 4, 'model__min_samples_leaf': 6, 'model__l2_regularization': 0.5692611392751428, 'select__min_votes': 1}
+Best mean CV score:   0.912  (the maximum over all trials -- optimistic)
+
+Top 5 trials:
+ trial  mean roc_auc  model__l2_regularization  model__learning_rate  model__max_iter  model__max_leaf_nodes  model__min_samples_leaf  select__min_votes   std
+    19         0.912                     0.569                 0.128              259                      4                        6                  1 0.015
+    15         0.912                     6.122                 0.169              475                      3                        8                  2 0.016
+    27         0.911                     0.173                 0.118              440                      3                        5                  2 0.016
+    20         0.911                     1.811                 0.237              232                      4                        5                  2 0.016
+    12         0.911                     4.510                 0.300              468                      2                        6                  1 0.015
+
+Optimism check (nested CV):
+  tuning score inside the outer folds (inner_best) mean = 0.910
+  honest score on the outer folds (validation)     mean = 0.911
+  optimism = -0.002   -> report the honest one
+
+Out-of-fold predictions, development set (threshold 0.5):
+
+        predicted 0  predicted 1
+true 0         3422          229
+true 1          439          710
+
+              precision    recall  f1-score   support
+
+           0       0.89      0.94      0.91      3651
+           1       0.76      0.62      0.68      1149
+
+    accuracy                           0.86      4800
+   macro avg       0.82      0.78      0.80      4800
+weighted avg       0.86      0.86      0.86      4800
+
+False positive rate by race (development set, out-of-fold)
+(share of negative instances incorrectly predicted as positive)
+
+  Our model:
+    Amer-Indian-Eskimo   FPR = 0.03  (n=38)
+    Asian-Pac-Islander   FPR = 0.08  (n=107)
+    Black                FPR = 0.04  (n=387)
+    Other                FPR = 0.03  (n=39)
+    White                FPR = 0.07  (n=3080)
+
+Final model: hist_gradient_boosting refit on all 4800 development rows.
+
+Features kept (8 of 38):
+['numeric__age', 'numeric__education_num', 'numeric__capital_gain', 'numeric__capital_loss', 'numeric__hours_per_week', 'categorical__marital_status', 'categorical__occupation', 'categorical__relationship']
+
+Scoreboard:
+            run                  model  tuned  feature_selection encoder scaler  roc_auc   std  untuned  floor
+20261111_111401 hist_gradient_boosting   True               True  target robust    0.912 0.014    0.905  0.500
+20261111_115349 hist_gradient_boosting   True               True  target robust    0.912 0.015    0.905  0.500
+20261111_125201 hist_gradient_boosting   True               True  target robust    0.911 0.016    0.906  0.500
+20261111_122151 hist_gradient_boosting   True               True  target robust    0.910 0.017    0.904  0.500
+20261111_121309                xgboost   True               True  target robust    0.909 0.015    0.903  0.500
+20261111_104742                xgboost   True               True  target robust    0.909 0.015    0.899  0.500
+20261111_103609                xgboost   True               True  target robust    0.909 0.014    0.905  0.500
+20261111_114550                xgboost   True               True  target robust    0.909 0.015    0.902  0.500
+20261111_113210          random_forest   True               True  target robust    0.905 0.014    0.890  0.500
