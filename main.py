@@ -13,6 +13,7 @@ import yaml
 import sys
 import optuna
 import os
+import joblib
 import pandas as pd
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
@@ -214,6 +215,15 @@ def main():
     finally:
         # Ensure temporary cache directory cleanup, even if an error occurs
         shutil.rmtree(cache_dir, ignore_errors=True)
+
+    model_path = config.get("output", {}).get("model_path", "models/model.joblib")
+    os.makedirs(os.path.dirname(model_path) or ".", exist_ok=True)
+    pipeline.set_params(memory=None)                # the cache folder was deleted; the saved model doesn't need it
+    joblib.dump(pipeline, model_path)
+
+
+
+
 
 
 if __name__ == "__main__":

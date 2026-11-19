@@ -73,8 +73,13 @@ preprocessing:
   categorical_features: ["sex", "age_cat", "c_charge_degree"]
   mnar_indicator_sources: ["priors_count", "c_charge_degree"]
   imputation:
-    numeric_strategy: "median"        # applies to age, juv_fel_count, juv_misd_count, juv_other_count, priors_count
-    categorical_strategy: "most_frequent"   # applies to sex, age_cat, c_charge_degree
+    numeric_strategy: "random_forest"                      # median | mean | knn | iterative | random_forest
+    categorical_strategy: "most_frequent"
+    n_neighbors: 5                                  # knn
+    max_iter: 10                                    # iterative, random_forest
+    n_estimators: 50
+
+
 
 model:
   type: "xgboost"  # dummy | logistic_regression | naive_bayes | decision_tree | random_forest | oblique_random_forest | adaboost | gradient_boosting | hist_gradient_boosting
@@ -99,7 +104,7 @@ feature_selection:
     select__min_votes: {type: int, low: 1, high: 3}
 
 tuning:
-  enabled: true
+  enabled: false
   n_trials: 30
   n_splits: 5                                       # folds that score each candidate
   n_jobs: -1
@@ -148,3 +153,4 @@ tuning:
 
 output:
   results_dir: "results"   # each run's full report is saved here as a timestamped .txt file
+  model_path: "models/model.joblib"

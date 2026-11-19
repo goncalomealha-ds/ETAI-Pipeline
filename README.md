@@ -57,6 +57,38 @@ This project focuses on predicting two-year recidivism using ProPublica's COMPAS
 | **7** | Boosting algorithms, probabilistic baseline & model scoreboard | Integrated `GradientBoostingClassifier`, `HistGradientBoostingClassifier`, and `GaussianNB` into the nested cross-validation and Optuna tuning pipelines. Transitioned primary selection metric to `roc_auc`, expanded multi-metric evaluation, and implemented automated tracking via `scoreboard` and `runs.csv`. | **Gradient Boosting (untuned / tuned):** `roc_auc` = 0.727 / **0.726 ± 0.014**<br/>**Hist Gradient Boosting (untuned / tuned):** `roc_auc` = 0.716 / **0.727 ± 0.015**<br/>**Naive Bayes (untuned):** `roc_auc` = **0.684 ± 0.011** |
 | **8** | Feature selection & XGBoost | Integrated `XGBClassifier` and `VoteSelector` (Random Forest, Gradient Boosting, and L1 Logistic Regression) fitted strictly inside cross-validation folds. Added memory caching (`tempfile`) and jointly tuned `select__min_votes` with the model via nested CV. | **XGBoost (without selection):** `roc_auc` = **0.727 ± 0.015**<br/>**XGBoost (with selection):** `roc_auc` = **0.725 ± 0.012** (Features kept: 2 of 10) |
 | **9** | Adapting pipeline to Adult Income (Option A) | Refactored data ingestion, placeholder-to-NaN mapping (`?`), and evaluation scripts to support census data while maintaining target-agnostic inference for `adult_new.csv`. | **XGBoost (tuned):** `roc_auc` = **0.909 ± 0.015**<br/>**HistGradientBoosting (tuned):** `roc_auc` = **0.910 ± 0.017** |
+| **10** | Missing Values, Advanced Imputation & New Data Prediction | Integrated `KNNImputer`, `IterativeImputer` (MICE), and `RandomForestRegressor` into `src/preprocessing.py`. Implemented numeric scaling before imputation to support distance-based methods and empirically evaluated the different strategies. Additionally, implemented a prediction workflow for new observations: the final fitted pipeline is saved with `joblib` and loaded by a `predict.py` script to generate predictions for 20 new observations. | **Median:** `roc_auc` = 0.707 ± 0.014<br/>**KNN:** `roc_auc` = 0.704 ± 0.019<br/>**Iterative (MICE):** `roc_auc` = **0.708 ± 0.012**<br/>**Random Forest:** `roc_auc` = 0.704 ± 0.010<br/>**New Data Prediction:** Successfully generated predictions for 20 new observations using the saved pipeline. |
+
+
+
+## Missing Values & Imputation Analysis (Week 10)
+
+### Comparison of Numeric Imputers
+Tested five numeric imputation strategies within the 5-fold stratified cross-validation pipeline (`xgboost` with feature selection enabled):
+
+1. **`median` / `mean` (`SimpleImputer`):** Stable baselines, but ignore relationships between columns (`roc_auc` ≈ 0.705–0.707).
+2. **`knn` (`KNNImputer`):** Captures local similarities but scales distance measures across features; sensitive to scaling and computationally heavier (`roc_auc` = 0.704).
+3. **`iterative` (`IterativeImputer` / MICE):** Models each feature with missing values as a function of other features in an iterative loop. Achieved the highest performance (`roc_auc` = **0.708 ± 0.012**).
+4. **`random_forest` (`missForest`):** Uses random forests inside the iterative loop; robust non-linear modeling of gaps, highly stable (`std = 0.010`), but computationally expensive (`roc_auc` = 0.704).
+
+**Decision:** We keep **`iterative` (MICE)** as the default numeric imputer because it strikes the optimal balance between high predictive accuracy, robustness, and stability.
+
+
+### Predicting New Data
+
+Implemented a prediction workflow to apply the trained pipeline to new observations without retraining the model.
+
+**Implementation:**
+- Modified `main.py` to save the final fitted pipeline after the final refit using `joblib`, with the model path configured in `config.yaml` (`models/model.joblib`).
+- Created `predict.py` to load the saved pipeline, preprocess new observations using the same transformations applied during training, and generate predictions.
+- Added command-line arguments to specify the input CSV and the output file.
+
+**Execution:**
+
+First, train the model and save the final fitted pipeline. Then, generate predictions for new observations: 
+```bash
+python predict.py data/compas_new_people.csv predictions.csv
+```
 
 ---
 ## Beyond COMPAS (Adult Income - Option A)
