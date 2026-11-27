@@ -58,7 +58,49 @@ This project focuses on predicting two-year recidivism using ProPublica's COMPAS
 | **8** | Feature selection & XGBoost | Integrated `XGBClassifier` and `VoteSelector` (Random Forest, Gradient Boosting, and L1 Logistic Regression) fitted strictly inside cross-validation folds. Added memory caching (`tempfile`) and jointly tuned `select__min_votes` with the model via nested CV. | **XGBoost (without selection):** `roc_auc` = **0.727 ± 0.015**<br/>**XGBoost (with selection):** `roc_auc` = **0.725 ± 0.012** (Features kept: 2 of 10) |
 | **9** | Adapting pipeline to Adult Income (Option A) | Refactored data ingestion, placeholder-to-NaN mapping (`?`), and evaluation scripts to support census data while maintaining target-agnostic inference for `adult_new.csv`. | **XGBoost (tuned):** `roc_auc` = **0.909 ± 0.015**<br/>**HistGradientBoosting (tuned):** `roc_auc` = **0.910 ± 0.017** |
 | **10** | Missing Values, Advanced Imputation & New Data Prediction | Integrated `KNNImputer`, `IterativeImputer` (MICE), and `RandomForestRegressor` into `src/preprocessing.py`. Implemented numeric scaling before imputation to support distance-based methods and empirically evaluated the different strategies. Additionally, implemented a prediction workflow for new observations: the final fitted pipeline is saved with `joblib` and loaded by a `predict.py` script to generate predictions for 20 new observations. | **Median:** `roc_auc` = 0.707 ± 0.014<br/>**KNN:** `roc_auc` = 0.704 ± 0.019<br/>**Iterative (MICE):** `roc_auc` = **0.708 ± 0.012**<br/>**Random Forest:** `roc_auc` = 0.704 ± 0.010<br/>**New Data Prediction:** Successfully generated predictions for 20 new observations using the saved pipeline. |
+| **11** | Outliers & Anomaly Detection | Implemented the leak-safe `AnomalyScore` transformer in `src/preprocessing.py`, supporting both `Isolation Forest` and `Local Outlier Factor`. Integrated the anomaly detection step into `build_pipeline()`, immediately after preprocessing, added the corresponding configuration options, and included the selected anomaly detection methods in the runs.csv log. Also verified that `predict.py` works correctly with `compas_new_people.csv`. | **None (baseline):** `roc_auc` = **0.704 ± 0.013**<br/>**Isolation Forest:** `roc_auc` = 0.691 ± 0.016<br/>**LOF (`k=20`):** `roc_auc` = 0.686 ± 0.013<br/>**Top 5% Reoffense Rate:** 56.2% (IF) and 54.0% (LOF) vs. 45.1% overall. |
 
+---
+
+## Outliers & Anomaly Detection Analysis (Week 11)
+### Hypothesis (Before Running)
+
+- **Initial Guess:** Individuals with unusual profiles, such as extreme combinations of juvenile records and adult prior offenses or characteristics rarely found among other defendants, were expected to have higher recidivism rates. However, I did not expect adding a single `anomaly_score` feature to XGBoost to significantly improve predictive performance. Since XGBoost is a tree-based model, it can already identify unusual combinations of features through its decision splits.
+
+### Recidivism Rate Among the Top 5% Most Anomalous Rows
+
+The analysis was performed on the preprocessed development set (`n = 5,771`), where the overall recidivism rate was **45.1%**.
+
+| Detector | Top 5% Threshold | Top 5% Rows | Reoffend Rate (Top 5%) | Reoffend Rate (Rest 95%) | Difference vs. Rest |
+|---|---:|---:|---:|---:|---:|
+| **Isolation Forest** (`random_state=42`) | `0.5612` | 289 (`159/289`) | **55.0%** (`0.550`) | 44.5% (`0.445`, `2442/5482`) | **+10.5 pp** |
+| **LOF** (`n_neighbors=20`) | `1.7498` | 291 (`158/291`) | **54.3%** (`0.543`) | 44.6% (`0.446`, `2443/5480`) | **+9.7 pp** |
+
+Both methods identified groups with higher recidivism rates than the rest of the population. In particular, the top 5% most anomalous individuals had recidivism rates between 9.7 and 10.5 percentage points higher than the remaining defendants.
+
+### Pipeline Experiment (`none` vs. `isolation_forest` vs. `lof`)
+
+To determine whether anomaly detection could also improve predictive performance, I compared three pipeline configurations.
+
+All experiments used 5-fold stratified cross-validation with XGBoost, `TargetEncoder`, `RobustScaler`, and `feature_selection=True`. I also checked that `predict.py` continued to generate predictions for all **20 observations** in `data/compas_new_people.csv`.
+
+| Anomaly Method | Mean `roc_auc` | Std (`roc_auc`) | Diff vs. `none` |
+|---|---:|---:|---:|
+| **`none`**  | **0.7037** | 0.0132 | — |
+| **`isolation_forest`**  | **0.6912** | 0.0158 | -0.0126 (-1.26 pp) |
+| **`lof`** |  **0.6859** | 0.0127 | -0.0178 (-1.78 pp) |
+
+The results show that neither anomaly detection method improved the model's performance. In fact, both configurations achieved lower ROC-AUC scores than the baseline without anomaly detection.
+
+### Post-Experiment Reflection
+
+- **Was the initial hypothesis correct?** Partially. The analysis confirmed that the most anomalous individuals had higher recidivism rates, with differences ranging from 9.7 to 10.5 percentage points compared with the rest of the population. However, including the anomaly scores in the predictive pipeline did not improve performance. ROC-AUC decreased by 0.0126 with Isolation Forest and 0.0178 with LOF.
+
+- **Why did anomaly detection not improve the model?** One possible explanation is that XGBoost can already capture unusual combinations of features through its tree-based splits, making an additional anomaly score less useful. Furthermore, although the most anomalous group showed a higher recidivism rate, it represented only around 5% of the development set (approximately 290 observations). The additional score may therefore have introduced information that was not sufficiently useful for distinguishing the remaining individuals.
+
+- **Final Decision:** Based on these results, anomaly detection will not be included as a default feature in the predictive pipeline. The configuration **`anomaly.method: "none"`** remains the recommended choice, as it achieved the highest ROC-AUC among the three tested alternatives.
+
+---
 
 
 ## Missing Values & Imputation Analysis (Week 10)
